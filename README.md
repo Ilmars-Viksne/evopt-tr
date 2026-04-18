@@ -1,26 +1,47 @@
 # evopt - Enterprise-grade Evolutionary Algorithm Optimizer
 
-`evopt` is a robust, modular, and extensible framework for solving complex optimization problems using Evolutionary Algorithms (EAs). It features a unified API with multiple backends (CPU, GPU) designed for both simplicity and extreme performance.
+`evopt` is a robust, modular, and extensible framework for solving complex optimization problems using Evolutionary Algorithms (EAs). It features a unified, tensor-first API built on PyTorch, designed to seamlessly scale from local CPU development to massive GPU-accelerated production workloads.
 
-## Features
+## Key Features
 
-- **Unified Backend Architecture**: Switch between `evopt.backends.cpu` (NumPy-based) and `evopt.backends.gpu` (PyTorch-accelerated) with ease.
-- **High Performance**: Leverage GPU acceleration for massive population sizes, achieving up to 160x speedups.
-- **Production-Ready**: Built with modern Python (>=3.10), leveraging `dataclasses` for domain entities and `Pydantic` for validated configuration.
-- **Modular & Extensible**: Easily implement custom fitness functions or genetic operators by subclassing backend-specific interfaces.
-- **Scalable**: Designed to handle everything from simple 2D optimizations to complex multi-dimensional physics simulations.
+- **Unified Tensor-First Architecture**: Powered by PyTorch, `evopt` treats populations as tensors, enabling massive parallelization across both CPU and GPU.
+- **Hardware Abstraction**: Automatically detects and utilizes available hardware (CUDA/CPU) through a specialized `ComputeEngine` with support for Automatic Mixed Precision (AMP).
+- **Multi-Objective Optimization (MOO)**: Native support for multi-objective problems using the NSGA-II algorithm.
+- **Hybrid Selection Mechanism**: Intelligent selection that automatically switches between Tournament Selection (for SO) and NSGA-II Mating Selection (for MOO).
+- **JIT-Compiled Operators**: Genetic operators like SBX Crossover and Gaussian Mutation are JIT-compiled using `torch.jit` for maximum execution speed.
+- **Production-Ready**: Built with modern Python (>=3.10), leveraging `Pydantic` for validated configuration and strict type hinting.
 
-## Why GPU?
+## The Algorithm
 
-The GPU backend (`evopt.backends.gpu`) is built on PyTorch and uses full tensor vectorization. While the CPU backend hits a linear performance wall as population size grows, the GPU version scales massively.
+`evopt` implements a sophisticated evolutionary loop designed for efficiency and convergence:
 
-### Performance Comparison (Rocket Optimization Problem)
+1.  **Initialization**: Generates an initial population of $N$ individuals within defined search boundaries using a tiered seeding strategy for reproducibility.
+2.  **Evaluation**: Vectorized evaluation of objective functions and constraint violations. Supports `VectorizedCPUWrapper` to parallelize non-vectorized Python functions across CPU cores.
+3.  **Mating Selection**:
+    - **Single-Objective**: Uses Tournament Selection to pick parents based on fitness.
+    - **Multi-Objective**: Uses NSGA-II selection based on Non-Dominated Rank and Crowding Distance.
+4.  **Variation**:
+    - **Crossover**: Vectorized Simulated Binary Crossover (SBX) generates offspring.
+    - **Mutation**: Vectorized Gaussian Mutation introduces diversity.
+5.  **Survivor Selection**:
+    - **Single-Objective**: Implements Elitism, ensuring the best individuals from the combined parent and offspring pool are preserved.
+    - **Multi-Objective**: Uses NSGA-II truncation (Non-Dominated Sort + Crowding Distance) to maintain a diverse Pareto front.
 
-| Population Size | CPU IPS (NumPy) | GPU IPS (PyTorch/A100) | Speedup |
-| :--- | :--- | :--- | :--- |
-| 1,000 | ~800 | ~15,000 | **18x** |
-| 10,000 | ~750 | ~120,000 | **160x** |
-| 100,000 | *Crashes/Slows* | ~950,000 | **N/A** |
+## Project Structure
+
+```text
+evopt-project/
+├── src/
+│   └── evopt/
+│       ├── core/            # Unified Engine, Config, and Compute Engine
+│       ├── operators/       # JIT-compiled kernels (Crossover, Mutation)
+│       ├── selection/       # Hybrid Selectors (Tournament, NSGA-II)
+│       ├── evaluation/      # Vectorized evaluators and CPU wrappers
+│       ├── backends/        # Legacy proxy modules (CPU/GPU)
+│       └── cli.py           # Unified CLI entry point
+├── examples/                # Example scripts and notebooks
+└── tests/                   # Comprehensive test suite
+```
 
 ## Installation
 
@@ -30,7 +51,7 @@ The GPU backend (`evopt.backends.gpu`) is built on PyTorch and uses full tensor 
    cd evopt-project
    ```
 
-2. Install the core package (CPU support):
+2. Install the core package:
    ```bash
    pip install -e .
    ```
@@ -40,72 +61,62 @@ The GPU backend (`evopt.backends.gpu`) is built on PyTorch and uses full tensor 
    pip install -e ".[gpu]"
    ```
 
-## Project Structure
-
-```text
-evopt-project/
-├── pyproject.toml           # Project configuration and dependencies
-├── examples/                # Example scripts
-│   └── rocket_optimization/
-│       ├── rocket_cpu.py    # Rocket optimization using CPU backend
-│       └── rocket_gpu.py    # Rocket optimization using GPU backend
-├── src/
-│   └── evopt/
-│       ├── backends/        # Pluggable backends
-│       │   ├── cpu/         # NumPy-based engine
-│       │   └── gpu/         # PyTorch-accelerated engine
-│       └── cli.py           # Unified CLI entry point
-└── tests/                   # Mirrored test suite
-    ├── cpu/
-    └── gpu/
-```
-
 ## Usage
 
-### Using the CLI
-
-Run the default 2D mathematical optimization:
-```bash
-# Run on CPU
-evopt-cli --backend cpu
-
-# Run on GPU (requires torch)
-evopt-cli --backend gpu
-```
-
-### Examples
-
-Check the `examples/` directory for detailed use cases. For instance, the Rocket Thrust Optimization demonstrates how to solve a multi-dimensional physics problem.
-
-```bash
-python examples/rocket_optimization/rocket_cpu.py
-```
-
-### Switching Backends in Code
-
-`evopt` makes it easy to switch between backends:
+### Simple Optimization
 
 ```python
-# CPU Backend
-from evopt.backends.cpu.core.engine import EvolutionEngine
-# ... setup CPU strategies ...
+import torch
+from evopt import EvolutionEngine, OptimizerConfig
 
-# GPU Backend
-from evopt.backends.gpu.driver import GPUDriver
-# ... setup GPU operators ...
+# 1. Define your objective function (Tensor-in, Tensor-out)
+def sphere_function(population: torch.Tensor):
+    # f(x) = sum(x^2), minimize
+    objectives = torch.sum(population**2, dim=1, keepdim=True)
+    violations = torch.zeros((population.shape[0], 0), device=population.device)
+    return objectives, violations
+
+# 2. Configure the optimizer
+config = OptimizerConfig(
+    population_size=100,
+    dimensions=10,
+    generations=50,
+    device="auto" # Automatically uses CUDA if available
+)
+
+# 3. Initialize and run
+engine = EvolutionEngine(config, sphere_function)
+population, objectives, violations = engine.run()
+
+best_idx = torch.argmin(objectives[:, 0])
+print(f"Best Solution: {population[best_idx]}")
+print(f"Best Fitness: {objectives[best_idx, 0]}")
+```
+
+### Multi-Objective Optimization
+
+Set `mode="moo"` in `OptimizerConfig` to enable NSGA-II for multi-objective problems.
+
+```python
+config = OptimizerConfig(
+    population_size=100,
+    dimensions=2,
+    generations=100,
+    mode="moo"
+)
 ```
 
 ## Testing
 
 Run the test suite using `pytest`:
 ```bash
-# Run all tests
 pytest
-
-# Run only CPU tests
-pytest tests/cpu
 ```
 
 ## License
 
 This project is licensed under the terms of the LICENSE file included in the repository.
+
+---
+
+*Note: Legacy support for `evopt.backends.cpu` and `evopt.backends.gpu` is maintained via proxy modules, but users are encouraged to migrate to the unified `EvolutionEngine`.*
